@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SleepFM-Clinical — Local PSG Analyzer</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">SFM</div>
+        <div>
+          <h1>SleepFM-Clinical</h1>
+          <p class="subtitle">Local Polysomnography Analysis &amp; Dataset Builder</p>
+        </div>
+      </div>
+      <div class="status-pills" id="systemPills">
+        <span class="pill pill-muted">Checking local runtime…</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs-bar">
+    <div class="tabs-inner">
+      <button class="tab-btn active" data-tab="single">Single Recording &amp; Visualization</button>
+      <button class="tab-btn" data-tab="batch">Batch / Multi-File Dataset</button>
+      <button class="tab-btn" data-tab="history">Saved Runs</button>
+    </div>
+  </nav>
+
+  <main class="container">
+    <!-- ==================== SINGLE RECORDING TAB ==================== -->
+    <section id="tab-single" class="tab-panel active">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Analyze a Single PSG Recording</h2>
+            <p class="muted">Upload a local <code>.edf</code> or preprocessed <code>.hdf5</code> file. All processing stays 100% local on this computer.</p>
+          </div>
+          <button id="btnRunDemo" class="btn btn-secondary" title="Run on notebooks/demo_data/demo_psg.edf">
+            Try Built-in Demo EDF
+          </button>
+        </div>
+
+        <div id="singleDropzone" class="dropzone">
+          <input type="file" id="singleFileInput" accept=".edf,.EDF,.hdf5,.h5" hidden />
+          <div class="dropzone-icon">PSG</div>
+          <div class="dropzone-text">
+            <strong>Drop an EDF or HDF5 file here</strong>, or <span class="link-like">browse from computer</span>
+          </div>
+          <div id="singleFileMeta" class="dropzone-meta muted">Supports .edf, .EDF, .hdf5, .h5 (minimum 5 minutes of data)</div>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Age (years)</span>
+            <input type="number" id="singleAge" value="55" min="0" max="120" step="1" />
+            <small class="muted">Used by Disease Risk model (auto-scaled to 0–1)</small>
+          </label>
+          <label class="field">
+            <span>Sex</span>
+            <select id="singleSex">
+              <option value="female">Female (0)</option>
+              <option value="male">Male (1)</option>
+            </select>
+            <small class="muted">Used by Disease Risk model</small>
+          </label>
+          <div class="field field-checks">
+            <span>Outputs to Generate</span>
+            <label class="check"><input type="checkbox" id="singleRunStaging" checked /> Sleep Staging (Hypnogram &amp; Metrics)</label>
+            <label class="check"><input type="checkbox" id="singleRunDiagnosis" checked /> Disease Risk Prediction (1,065 Phecodes)</label>
+            <label class="check"><input type="checkbox" id="singleKeepEmbeddings" checked /> Save 5-sec &amp; 5-min Embeddings (.hdf5)</label>
+          </div>
+        </div>
+
+        <div class="actions-row">
+          <button id="btnRunSingle" class="btn btn-primary" disabled>Run SleepFM Analysis</button>
+          <span id="singleHint" class="muted"></span>
+        </div>
+
+        <div id="singleProgressWrap" class="progress-wrap hidden">
+          <div class="progress-bar-bg">
+            <div id="singleProgressBar" class="progress-bar-fill" style="width: 0%"></div>
+          </div>
+          <div id="singleProgressText" class="progress-text">Starting…</div>
+        </div>
+        <div id="singleError" class="alert alert-error hidden"></div>
+      </div>
+
+      <!-- SINGLE RESULTS -->
+      <div id="singleResults" class="hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 id="resTitle">Results</h2>
+              <p id="resSubtitle" class="muted"></p>
+            </div>
+            <div id="resDownloads" class="download-group"></div>
+          </div>
+
+          <div id="resModalityRow" class="modality-row"></div>
+          <div id="resKpiGrid" class="kpi-grid"></div>
+        </div>
+
+        <!-- Sleep Staging Visualizations -->
+        <div id="resStagingCard" class="card hidden">
+          <div class="card-header">
+            <div>
+              <h2>Hypnogram &amp; Sleep Architecture</h2>
+              <p class="muted">30-second epoch sleep stage predictions aggregated from SleepFM 5-second embeddings. Hover over the hypnogram to inspect epoch probabilities.</p>
+            </div>
+          </div>
+          <div class="chart-box">
+            <canvas id="hypnogramCanvas" width="1080" height="230"></canvas>
+            <div id="hypnoTooltip" class="tooltip hidden"></div>
+          </div>
+
+          <h3 class="subhead">Stage Probability Timeline</h3>
+          <div class="chart-box">
+            <canvas id="probCanvas" width="1080" height="150"></canvas>
+          </div>
+
+          <h3 class="subhead">Stage Distribution</h3>
+          <div id="stageDistBars" class="stage-bars"></div>
+        </div>
+
+        <!-- Disease Risk Visualizations -->
+        <div id="resDiseaseCard" class="card hidden">
+          <div class="card-header">
+            <div>
+              <h2>Disease Risk Predictions (1,065 Phecodes)</h2>
+              <p class="muted">CoxPH relative log-hazard scores from SleepFM-Clinical. Higher scores indicate higher predicted relative risk; for research use only.</p>
+            </div>
+          </div>
+
+          <h3 class="subhead">Top 15 Highest Log-Hazard Phenotypes</h3>
+          <div id="topDiseaseBars" class="disease-bars"></div>
+
+          <div class="table-toolbar">
+            <input type="text" id="diseaseSearch" class="search-input" placeholder="Search phecode or phenotype (e.g. dementia, atrial fibrillation, stroke, apnea)…" />
+            <span id="diseaseCountLabel" class="muted"></span>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Rank</th>
+                  <th>Phecode</th>
+                  <th>Phenotype</th>
+                  <th class="num">Log-Hazard</th>
+                </tr>
+              </thead>
+              <tbody id="diseaseTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== BATCH TAB ==================== -->
+    <section id="tab-batch" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Batch Multi-File Analysis &amp; Dataset Export</h2>
+            <p class="muted">Process multiple PSG recordings at once and download unified cohort CSVs (<code>batch_summary.csv</code>, <code>batch_disease_hazards.csv</code>, <code>batch_sleep_stages_30s.csv</code>) and a full ZIP bundle.</p>
+          </div>
+        </div>
+
+        <div class="batch-sources">
+          <div class="source-col">
+            <h3>Option A: Upload Multiple Files</h3>
+            <div id="batchDropzone" class="dropzone dropzone-compact">
+              <input type="file" id="batchFileInput" accept=".edf,.EDF,.hdf5,.h5" multiple hidden />
+              <div class="dropzone-text"><strong>Drop multiple .edf / .hdf5 files</strong> or <span class="link-like">browse</span></div>
+              <div class="dropzone-meta muted">Files are uploaded locally to this machine</div>
+            </div>
+          </div>
+
+          <div class="source-col">
+            <h3>Option B: Scan a Local Folder (Fast for Large Cohorts)</h3>
+            <div class="folder-scan-box">
+              <input type="text" id="batchFolderInput" placeholder="e.g. C:\Data\PSG_Files" />
+              <div class="folder-scan-actions">
+                <label class="check"><input type="checkbox" id="batchRecursive" /> Include subfolders</label>
+                <button id="btnScanFolder" class="btn btn-secondary">Scan Folder</button>
+              </div>
+              <small class="muted">Reads directly from disk without copying gigabytes through the browser.</small>
+            </div>
+          </div>
+        </div>
+
+        <div id="batchQueueWrap" class="hidden">
+          <div class="queue-header">
+            <h3 id="batchQueueTitle">Selected Recordings (0)</h3>
+            <button id="btnClearBatch" class="btn btn-ghost">Clear List</button>
+          </div>
+          <div class="table-scroll table-scroll-sm">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Filename</th>
+                  <th>Source</th>
+                  <th class="num">Size</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="batchQueueBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Optional Demographics CSV</span>
+            <input type="file" id="batchDemoCsv" accept=".csv" />
+            <small class="muted">Columns: <code>Study ID, age, gender</code> (matches filename stem)</small>
+          </label>
+          <label class="field">
+            <span>Default Age / Sex (if not in CSV)</span>
+            <div class="inline-pair">
+              <input type="number" id="batchDefaultAge" value="55" min="0" max="120" step="1" />
+              <select id="batchDefaultSex">
+                <option value="female">Female (0)</option>
+                <option value="male">Male (1)</option>
+              </select>
+            </div>
+          </label>
+          <div class="field field-checks">
+            <span>Batch Outputs</span>
+            <label class="check"><input type="checkbox" id="batchRunStaging" checked /> Sleep Staging</label>
+            <label class="check"><input type="checkbox" id="batchRunDiagnosis" checked /> Disease Risk (1,065 Phecodes)</label>
+            <label class="check"><input type="checkbox" id="batchKeepEmbeddings" /> Include Embeddings HDF5 in ZIP</label>
+          </div>
+        </div>
+
+        <div class="actions-row">
+          <button id="btnRunBatch" class="btn btn-primary" disabled>Run Batch Analysis</button>
+          <span id="batchHint" class="muted"></span>
+        </div>
+
+        <div id="batchProgressWrap" class="progress-wrap hidden">
+          <div class="progress-bar-bg">
+            <div id="batchProgressBar" class="progress-bar-fill" style="width: 0%"></div>
+          </div>
+          <div id="batchProgressText" class="progress-text">Starting batch…</div>
+        </div>
+        <div id="batchError" class="alert alert-error hidden"></div>
+      </div>
+
+      <!-- BATCH RESULTS -->
+      <div id="batchResults" class="card hidden">
+        <div class="card-header">
+          <div>
+            <h2 id="batchResTitle">Batch Dataset Results</h2>
+            <p id="batchResSubtitle" class="muted"></p>
+          </div>
+          <div id="batchDownloads" class="download-group"></div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Subject ID</th>
+                <th>Status</th>
+                <th>Modalities</th>
+                <th class="num">Duration (min)</th>
+                <th class="num">TST (min)</th>
+                <th class="num">Efficiency (%)</th>
+                <th class="num">REM (%)</th>
+                <th>Top Predicted Phenotypes</th>
+              </tr>
+            </thead>
+            <tbody id="batchResultsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SAVED RUNS TAB ==================== -->
+    <section id="tab-history" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Saved Runs</h2>
+            <p class="muted">Previous analyses stored locally in <code>webapp_runs/</code>. Click any completed run to view its charts and download outputs.</p>
+          </div>
+          <button id="btnRefreshRuns" class="btn btn-secondary">Refresh</button>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Date / Time</th>
+                <th>Mode</th>
+                <th>Title</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="runsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>SleepFM-Clinical Local Web App — Research use only. All data stays on your local machine.</span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
